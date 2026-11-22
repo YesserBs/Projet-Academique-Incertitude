@@ -27,3 +27,9 @@ le travail des camarades régulièrement, fetch)
 
 le .env est le fichier qui va contenir les clés API (secretes) de chaqu'un, il ne doit jamais etre push sur le répo, il est donc ignoré grace à .gitignore, mais le .env.example nous permet de voir la structure du fichier .env qu'on devrait respecter.
 
+J'ai crée trois branches, ils devraient etre suffisants pour l'instant :
+- back
+- front
+- tests-ia
+
+L'étape suivante est la spécification des besoins, et créer quelques tests, pour que le projet respecte les contraintes des clients
