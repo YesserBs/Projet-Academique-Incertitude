@@ -1,6 +1,4 @@
-Sur VS Code, faire `Ctrl+Shift+ V` pour visualiser le Markdown.
-
-
+Sur VS Code, faire `Ctrl+Shift+V` pour visualiser le Markdown.
 
 ## Les grandes étapes :
 
@@ -24,6 +22,13 @@ le travail des camarades régulièrement, fetch)
 `git branch -a` switch de branche : `git switch nom-branche` créer une branche et basculer dessus : `git switch -c nom-branche`
 - Après modificiations et dsauvegarde en local : on push
 `git push -u origin la-branche`
+- Voir l'état des modificiations et la branche actuelle : `git status`
 
 le .env est le fichier qui va contenir les clés API (secretes) de chaqu'un, il ne doit jamais etre push sur le répo, il est donc ignoré grace à .gitignore, mais le .env.example nous permet de voir la structure du fichier .env qu'on devrait respecter.
 
+J'ai crée trois branches, ils devraient etre suffisants pour l'instant :
+- back
+- front
+- tests-ia
+
+L'étape suivante est la spécification des besoins, et créer quelques tests, pour que le projet respecte les contraintes des clients
