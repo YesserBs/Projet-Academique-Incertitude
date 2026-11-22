@@ -24,3 +24,6 @@ le travail des camarades régulièrement, fetch)
 `git branch -a` switch de branche : `git switch nom-branche` créer une branche et basculer dessus : `git switch -c nom-branche`
 - Après modificiations et dsauvegarde en local : on push
 `git push -u origin la-branche`
+
+le .env est le fichier qui va contenir les clés API (secretes) de chaqu'un, il ne doit jamais etre push sur le répo, il est donc ignoré grace à .gitignore, mais le .env.example nous permet de voir la structure du fichier .env qu'on devrait respecter.
+
