@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Incertitude LLM</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main>
+    <h1>Incertitude LLM</h1>
+    <p class="intro">Posez la même question plusieurs fois à Groq ou à n'importe quel modèle OpenRouter.</p>
+
+    <section>
+      <h2>Configuration</h2>
+      <div class="grid">
+        <label>Fournisseur
+          <select id="provider">
+            <option value="groq">Groq</option>
+            <option value="openrouter">OpenRouter</option>
+          </select>
+        </label>
+        <label>Modèle à interroger
+          <input id="model" list="models" placeholder="ex. openai/gpt-oss-20b">
+          <datalist id="models"></datalist>
+        </label>
+        <label>Nombre de questions
+          <select id="count">
+            <option value="3">3</option><option value="5">5</option>
+            <option value="7">7</option><option value="10">10</option>
+          </select>
+        </label>
+        <label>Intervalle entre les questions
+          <select id="interval">
+            <option value="1">1 seconde</option><option value="2">2 secondes</option>
+            <option value="4">4 secondes</option><option value="6">6 secondes</option>
+          </select>
+        </label>
+        <label>Température <output id="temperature-value">0.2</output>
+          <input id="temperature" type="range" min="0" max="2" step="0.1" value="0.2">
+        </label>
+      </div>
+      <p id="connection-status" class="status">Chargement de la configuration…</p>
+      <div class="actions">
+        <button id="test-button" type="button">Tester la connexion</button>
+        <button id="catalog-button" type="button">Charger les modèles OpenRouter</button>
+      </div>
+      <div id="catalog" hidden>
+        <label for="model-select">Modèles OpenRouter disponibles</label>
+        <select id="model-select"></select>
+        <p class="status">Sélectionnez un modèle pour l'utiliser, ou saisissez directement son identifiant ci-dessus.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2>Question</h2>
+      <form id="form">
+        <textarea id="question" required>Quelle est la capitale de la France ?</textarea>
+        <button id="run-button" type="submit">Lancer l'analyse</button>
+      </form>
+      <p id="status" class="status" role="status"></p>
+    </section>
+
+    <section id="result" hidden>
+      <h2>Résultats</h2>
+      <p id="score"></p>
+      <div id="responses"></div>
+      <p class="status">Analyse sémantique faite.</p>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
