@@ -1,3 +1,23 @@
 .env
 .env.*
 !.env.example
+
+# Environnements virtuels Python
+.venv/
+venv/
+env/
+
+# Caches Python et Pytest
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Éditeurs / IDE (VS Code, PyCharm, etc.)
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
