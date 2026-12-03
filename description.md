@@ -27,6 +27,22 @@ le travail des camarades régulièrement, fetch)
 
 le .env est le fichier qui va contenir les clés API (secretes) de chaqu'un, il ne doit jamais etre push sur le répo, il est donc ignoré grace à .gitignore, mais le .env.example nous permet de voir la structure du fichier .env qu'on devrait respecter.
 
+## Choix provisoire du regroupement
+
+Le regroupement actuel compare des ensembles de mots normalisés avec Jaccard
+(Dice est disponible en option), puis forme les composantes connexes des paires
+qui dépassent le seuil. Deux réponses sans mot significatif ne sont pas
+considérées similaires : l'absence d'éléments comparables ne constitue pas une
+preuve d'accord.
+
+Le POC utilise TF-IDF et cosinus, mais compare chaque réponse au premier membre
+de chaque groupe. Ce choix peut rendre le résultat dépendant de l'ordre des
+réponses et ne suffit pas à établir une similarité sémantique. On conserve donc
+pour l'instant le regroupement existant, plus simple à expliquer et testé, sans
+présenter son score lexical comme une mesure de vérité ou de compréhension.
+Avant de choisir définitivement une métrique ou un seuil, il faudra les évaluer
+sur un jeu représentatif de questions et de réponses annotées.
+
 ## Modèle local Ollama
 
 L'intégration utilise le client asynchrone existant `services/llm_client.py` et

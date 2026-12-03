@@ -20,13 +20,13 @@ def mots(texte: str, longueur_min: int = LONGUEUR_MIN) -> set[str]:
 
 def jaccard(a: set, b: set) -> float:
     if not a and not b:
-        return 1.0
+        return 0.0
     return len(a & b) / len(a | b)
 
 
 def dice(a: set, b: set) -> float:
     if not a and not b:
-        return 1.0
+        return 0.0
     return 2 * len(a & b) / (len(a) + len(b))
 
 
