@@ -21,6 +21,10 @@ class ProviderConfig:
     env_var: str | None = None
     requires_api_key: bool = True
     extra_headers: dict[str, str] | None = None
+    base_url_env_var: str | None = None
+    model_env_var: str | None = None
+    timeout_seconds: float = 45.0
+    default_parameters: dict[str, Any] | None = None
 
 
 PROVIDERS: dict[str, ProviderConfig] = {
@@ -40,14 +44,23 @@ PROVIDERS: dict[str, ProviderConfig] = {
             "X-Title": "Mon Application",
         },
     ),
-    # Prêt pour Ollama plus tard (sans clé obligatoire) :
-    # "ollama": ProviderConfig(
-    #     name="Ollama",
-    #     base_url="http://localhost:11434/v1/chat/completions",
-    #     default_model="llama3.2",
-    #     env_var="OLLAMA_API_KEY",
-    #     requires_api_key=False,
-    # ),
+    "ollama": ProviderConfig(
+        name="Ollama",
+        base_url="http://localhost:11434/v1/chat/completions",
+        default_model="qwen3:1.7b-q4_K_M",
+        requires_api_key=False,
+        base_url_env_var="OLLAMA_BASE_URL",
+        model_env_var="OLLAMA_MODEL",
+        timeout_seconds=180.0,
+        default_parameters={
+            "stream": False,
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "max_tokens": 256,
+            # Qwen3 : réserver le budget de sortie à la réponse finale.
+            "reasoning_effort": "none",
+        },
+    ),
 }
 
 
@@ -71,17 +84,36 @@ async def ask_llm(
     model: str | None = None,
     system_prompt: str | None = None,
     api_key: str | None = None,
-    timeout_seconds: float = 45.0,
+    timeout_seconds: float | None = None,
+    *,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    max_tokens: int | None = None,
+    seed: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> str:
     """
     Envoie une question au fournisseur choisi en chargeant la clé depuis .env
-    (ou depuis api_key si fourni explicitement).
+    (ou depuis api_key si fourni explicitement). Ollama ne nécessite pas de clé.
+
+    Modèle : argument model > variable d'environnement > modèle du fournisseur.
+    Les paramètres de génération fournis remplacent les valeurs du fournisseur.
+    Un délai None utilise celui du fournisseur : 45 s pour le cloud, 180 s pour
+    Ollama. Chaque appel crée ses propres messages, sans historique conservé.
     """
     config = PROVIDERS.get(provider.lower())
     if not config:
         raise LLMProviderError(f"Fournisseur inconnu : {provider}")
 
     resolved_key = _resolve_api_key(config, api_key)
+    endpoint = (
+        os.getenv(config.base_url_env_var) if config.base_url_env_var else None
+    ) or config.base_url
+    default_model = (
+        os.getenv(config.model_env_var) if config.model_env_var else None
+    ) or config.default_model
+    if timeout_seconds is None:
+        timeout_seconds = config.timeout_seconds
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if resolved_key:
@@ -94,14 +126,25 @@ async def ask_llm(
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": prompt})
 
+    # Copier les paramètres pour garder la configuration du fournisseur intacte.
     payload: dict[str, Any] = {
-        "model": model or config.default_model,
+        **(config.default_parameters or {}),
+        "model": model or default_model,
         "messages": messages,
     }
+    for key, value in {
+        "temperature": temperature,
+        "top_p": top_p,
+        "max_tokens": max_tokens,
+        "seed": seed,
+        "reasoning_effort": reasoning_effort,
+    }.items():
+        if value is not None:
+            payload[key] = value
 
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds)) as client:
-            response = await client.post(config.base_url, headers=headers, json=payload)
+            response = await client.post(endpoint, headers=headers, json=payload)
 
     except httpx.TimeoutException as exc:
         raise LLMProviderError(
@@ -145,11 +188,14 @@ async def ask_llm(
 
     try:
         data = response.json()
-        return data["choices"][0]["message"]["content"].strip()
+        content = data["choices"][0]["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise LLMProviderError(
             f"Format de réponse inattendu reçu de {config.name}."
         ) from exc
+    if not isinstance(content, str) or not content.strip():
+        raise LLMProviderError(f"Réponse vide ou invalide reçue de {config.name}.")
+    return content.strip()
 
 
 def _extract_error_message(response: httpx.Response) -> str:
@@ -160,4 +206,3 @@ def _extract_error_message(response: httpx.Response) -> str:
         return str(data.get("error", ""))
     except ValueError:
         return response.text
-    
