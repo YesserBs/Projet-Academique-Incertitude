@@ -1,64 +1,96 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Incertitude IA</title>
-  <link rel="stylesheet" href="styles.css">
-  <!-- Rendu Markdown sûr : marked (Markdown -> HTML) puis DOMPurify (nettoyage) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js" defer></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" defer></script>
-  <script src="app.js" defer></script>
+  <meta name="description" content="Mesurez la cohérence des réponses de vos modèles de langage.">
+  <title>Incertitude LLM</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
 </head>
 <body>
-<header class="hero">
-  <span class="tag">PROJET SUP GALILÉE · 2026/2027</span>
-  <button id="theme" type="button" aria-label="Changer de thème">◐</button>
-  <h1><span id="hello"></span><br><span id="tagline"></span></h1>
-  <p>Une question, plusieurs réponses : voyons si votre modèle reste d'accord avec lui-même.</p>
-  <ol id="stepper" aria-label="Étapes">
-    <li>01 Mode</li><li>02 Connexions</li><li>03 Modèle</li><li>04 Analyse</li>
-  </ol>
-</header>
-<main>
-  <section data-step="1">
-    <p class="eyebrow">Étape 01 / 04</p><h2>Choisir votre environnement</h2>
-    <div class="grid" role="radiogroup" aria-label="Environnement">
-      <button type="button" class="card selected" role="radio" aria-checked="true"><b>Modèles cloud</b><small>Groq et OpenRouter via API</small></button>
-      <button type="button" class="card" role="radio" aria-checked="false" disabled><b>Modèles locaux</b><small>Ollama, bientôt disponible</small><i class="badge">BIENTÔT</i></button>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="#home"><span class="brand-mark">//</span> INCERTITUDE_LLM</a>
+      <div class="topbar-actions">
+        <span class="connection-state" id="config-status" role="status">Chargement…</span>
+        <button class="icon-button" id="theme-button" type="button" aria-label="Activer le thème clair">◐</button>
+      </div>
     </div>
-    <div class="nav"><small>Les clés restent côté serveur.</small><button class="primary" data-nav="1">Continuer →</button></div>
-  </section>
+  </header>
 
-  <section data-step="2" hidden>
-    <p class="eyebrow">Étape 02 / 04</p><h2>Vérifier les connexions</h2>
-    <div id="providers" class="grid"></div>
-    <p id="cfg-msg" role="status"></p>
-    <div class="nav"><button data-nav="-1">← Retour</button><button id="test">Tester les connexions</button><button class="primary" data-nav="1">Continuer →</button></div>
-  </section>
+  <main id="home" class="shell app-shell">
+    <section class="intro">
+      <p class="eyebrow">PROJET SUP GALILÉ <span>·</span> 2026/2027</p>
+      <h1><span class="hero-title-main" id="hello">Une réponse convaincante.</span><span class="hero-title-sub" id="tagline">Mais est-elle fiable&nbsp;?</span></h1>
+      <p class="intro-copy">Posez une question, comparez plusieurs générations et visualisez la cohérence de votre modèle.</p>
+    </section>
 
-  <section data-step="3" hidden>
-    <p class="eyebrow">Étape 03 / 04</p><h2>Sélectionner un modèle</h2>
-    <div class="controls"><input id="search" type="search" placeholder="Rechercher un modèle…" aria-label="Rechercher un modèle"><button id="load">Charger le catalogue</button></div>
-    <ul id="catalogue"></ul>
-    <p id="count" role="status"></p>
-    <div class="nav"><button data-nav="-1">← Retour</button><button class="primary" data-nav="1">Continuer →</button></div>
-  </section>
+    <nav class="stepper" aria-label="Étapes de configuration">
+      <button class="stepper-item active" type="button" data-step-target="1" aria-current="step"><span>01</span><strong>Mode</strong></button>
+      <button class="stepper-item" type="button" data-step-target="2"><span>02</span><strong>Connexions</strong></button>
+      <button class="stepper-item" type="button" data-step-target="3"><span>03</span><strong>Modèle</strong></button>
+      <button class="stepper-item" type="button" data-step-target="4"><span>04</span><strong>Analyse</strong></button>
+    </nav>
 
-  <section data-step="4" hidden>
-    <p class="eyebrow">Étape 04 / 04</p><h2>Lancer une analyse</h2>
-    <p>Le même prompt est envoyé plusieurs fois pour mesurer la cohérence des réponses.</p>
-    <label for="question">Question à poser</label>
-    <textarea id="question" rows="3"></textarea>
-    <div class="controls">
-      <label>Modèle <select id="model"></select></label>
-      <label>Requêtes <select id="n"><option value="3">3 réponses</option><option value="5">5 réponses</option><option value="7">7 réponses</option><option value="10">10 réponses</option></select></label>
-      <label>Intervalle <select id="gap"><option value="1">1 s</option><option value="2" selected>2 s</option><option value="4">4 s</option><option value="6">6 s</option></select></label>
-    </div>
-    <div class="nav"><button data-nav="-1">← Modifier le modèle</button><button id="run" class="primary">Lancer l'analyse →</button></div>
-    <p id="progress" role="status" aria-live="polite"></p>
-    <div id="results"></div>
-  </section>
-</main>
+    <section class="step-panel active" data-step="1" aria-labelledby="step-1-title">
+      <div class="step-heading">
+        <p class="eyebrow">ÉTAPE 01 / 04</p>
+        <h2 id="step-1-title">Choisir votre environnement</h2>
+        <p class="muted">Commencez par sélectionner l'origine des modèles que vous souhaitez tester.</p>
+      </div>
+      <div class="choice-grid">
+        <div class="choice-card selected"><span class="choice-icon" aria-hidden="true">☁</span><span><strong>Modèles cloud</strong><small>Groq et OpenRouter via API</small></span><b>✓</b></div>
+        <div class="choice-card unavailable" aria-disabled="true"><span class="choice-icon" aria-hidden="true">▣</span><span><strong>Modèles locaux</strong><small>Ollama reste indépendant de cette interface</small></span><b>INDÉPENDANT</b></div>
+      </div>
+      <div class="step-footer"><span class="muted">Les clés restent côté serveur.</span><button class="btn btn-primary next-step" type="button">Continuer <span>→</span></button></div>
+    </section>
+
+    <section class="step-panel" data-step="2" aria-labelledby="step-2-title" hidden>
+      <div class="step-heading">
+        <p class="eyebrow">ÉTAPE 02 / 04</p>
+        <h2 id="step-2-title">Vérifier les connexions</h2>
+        <p class="muted">Les clés configurées dans le fichier <code>.env</code> ne quittent jamais le serveur.</p>
+      </div>
+      <div class="provider-grid" id="provider-list"></div>
+      <div class="step-footer"><span class="status" id="setup-status" role="status" aria-live="polite"></span><div class="button-group"><button class="btn previous-step" type="button">← Retour</button><button class="btn" id="test-all-button" type="button">Tester les connexions</button><button class="btn btn-primary next-step" type="button">Continuer <span>→</span></button></div></div>
+    </section>
+
+    <section class="step-panel" data-step="3" aria-labelledby="step-3-title" hidden>
+      <div class="step-heading">
+        <p class="eyebrow">ÉTAPE 03 / 04</p>
+        <h2 id="step-3-title">Sélectionner un modèle</h2>
+        <p class="muted">Choisissez le modèle qui participera à l'analyse. La sélection est mémorisée dans ce navigateur.</p>
+      </div>
+      <div class="model-toolbar">
+        <label class="search-field"><span aria-hidden="true">⌕</span><input id="model-search" type="search" placeholder="Rechercher un modèle…" autocomplete="off" aria-label="Rechercher un modèle"></label>
+        <button class="btn" id="load-catalog-button" type="button">Charger le catalogue OpenRouter</button>
+        <span class="status" id="catalog-status" role="status" aria-live="polite"></span>
+      </div>
+      <div class="model-list" id="model-list"></div>
+      <div class="step-footer"><span class="muted" id="model-count"></span><div class="button-group"><button class="btn previous-step" type="button">← Retour</button><button class="btn btn-primary next-step" type="button">Continuer <span>→</span></button></div></div>
+    </section>
+
+    <section class="step-panel" data-step="4" aria-labelledby="step-4-title" hidden>
+      <div class="step-heading">
+        <p class="eyebrow">ÉTAPE 04 / 04</p>
+        <h2 id="step-4-title">Lancer une analyse</h2>
+        <p class="muted">La même question est envoyée plusieurs fois. La similitude des réponses est un indice, pas une preuve de vérité.</p>
+      </div>
+      <form id="analysis-form">
+        <label class="field" for="question"><span>Question à poser</span><textarea id="question" maxlength="6000" required>Quelle est la capitale de la France ? Réponds en une phrase.</textarea></label>
+        <div class="form-grid">
+          <label class="field" for="analysis-model"><span>Modèle</span><select id="analysis-model" required></select></label>
+          <label class="field" for="run-count"><span>Requêtes</span><select id="run-count"><option value="3" selected>3 réponses</option><option value="5">5 réponses</option><option value="7">7 réponses</option><option value="10">10 réponses</option></select></label>
+          <label class="field" for="run-interval"><span>Intervalle</span><select id="run-interval"><option value="1" selected>1 s</option><option value="2">2 s</option><option value="4">4 s</option><option value="6">6 s</option></select></label>
+        </div>
+        <div class="analysis-actions"><button class="btn btn-primary" id="run-button" type="submit">Lancer l'analyse <span>→</span></button><span class="status" id="run-status" role="status" aria-live="polite"></span></div>
+      </form>
+      <div id="analysis-result" class="analysis-result" aria-live="polite" hidden></div>
+      <div class="step-footer"><button class="btn previous-step" type="button">← Modifier le modèle</button></div>
+    </section>
+  </main>
+
+  <footer class="shell footer"><span>Incertitude LLM</span><span>La cohérence ne garantit pas l'exactitude.</span></footer>
 </body>
 </html>

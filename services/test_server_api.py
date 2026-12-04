@@ -18,7 +18,9 @@ OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 @pytest.fixture
 def api_server(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "BASE_DIR", tmp_path)
-    (tmp_path / "index.html").write_text("<html>app</html>", encoding="utf-8")
+    frontend_dir = tmp_path / "frontend"
+    frontend_dir.mkdir()
+    (frontend_dir / "index.html").write_text("<html>app</html>", encoding="utf-8")
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.AppHandler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -138,6 +140,20 @@ def test_get_config_exposes_provider_status_and_configured_models(
     }
 
 
+def test_get_config_reports_missing_keys_without_failing(api_server, monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    monkeypatch.delenv("OPENROUTER_DEFAULT_MODEL", raising=False)
+
+    status, _, result = send_json(api_server, "/api/config")
+
+    assert status == HTTPStatus.OK
+    assert result["providers"] == {"groq": False, "openrouter": False}
+    assert result["groqModel"] == "openai/gpt-oss-20b"
+    assert result["openrouterDefaultModel"] == "openai/gpt-oss-20b"
+
+
 def test_get_models_returns_catalog_and_maps_provider_errors(api_server, monkeypatch):
     models = [{"id": "vendor/chat", "name": "Chat model"}]
     monkeypatch.setattr(server, "list_openrouter_models", lambda: models)
@@ -158,12 +174,28 @@ def test_get_models_returns_catalog_and_maps_provider_errors(api_server, monkeyp
 
 
 def test_static_application_is_served_but_dotenv_is_not(api_server, tmp_path):
-    (tmp_path / ".env").write_text("API_KEY=never-serve-this", encoding="utf-8")
+    (tmp_path / "frontend" / "app.js").write_text(
+        "document.documentElement.dataset.loaded = 'yes';", encoding="utf-8"
+    )
+    (tmp_path / "frontend" / "styles.css").write_text(
+        "body { color: black; }", encoding="utf-8"
+    )
+    (tmp_path / "frontend" / ".env").write_text(
+        "API_KEY=never-serve-this", encoding="utf-8"
+    )
 
     status, headers, body = send_request(api_server, "/")
     assert status == HTTPStatus.OK
     assert "text/html" in headers["Content-Type"]
     assert b"<html>" in body
+
+    status, _, body = send_request(api_server, "/app.js")
+    assert status == HTTPStatus.OK
+    assert b"dataset.loaded" in body
+
+    status, _, body = send_request(api_server, "/styles.css")
+    assert status == HTTPStatus.OK
+    assert b"color: black" in body
 
     status, _, body = send_request(api_server, "/.env")
     assert status == HTTPStatus.NOT_FOUND

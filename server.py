@@ -164,7 +164,7 @@ def _resolve_temperature(value: object) -> float:
 
 class AppHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(BASE_DIR), **kwargs)
+        super().__init__(*args, directory=str(BASE_DIR / "frontend"), **kwargs)
 
     def do_GET(self):
         route = urlsplit(self.path).path
@@ -172,7 +172,9 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(
                 {
                     "providers": {
-                        provider: bool(os.getenv(PROVIDERS[provider].env_var or "").strip())
+                        provider: bool(
+                            (os.getenv(PROVIDERS[provider].env_var or "") or "").strip()
+                        )
                         for provider in SUPPORTED_PROVIDERS
                     },
                     "groqModel": default_model("groq"),

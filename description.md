@@ -60,6 +60,10 @@ Les appels de génération réutilisent `services/llm_client.py`. Le serveur est
 limité à `127.0.0.1`, n'expose que Groq et OpenRouter dans cette API et ne sert
 pas les fichiers cachés comme `.env`. Les tests d'API utilisent des fournisseurs
 simulés ; ils ne nécessitent ni clé réelle, ni Docker, ni modèle local.
+Les modèles cloud par défaut sont `openai/gpt-oss-20b` pour Groq et OpenRouter ;
+`GROQ_MODEL` et `OPENROUTER_DEFAULT_MODEL` peuvent les remplacer. Le délai cloud
+est réglé par `LLM_TIMEOUT_SECONDS` (45 secondes par défaut). Ces paramètres ne
+modifient pas le délai ni le modèle configurés par `OLLAMA_*`.
 
 ## Modèle local Ollama
 

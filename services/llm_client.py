@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 import httpx
 from dotenv import load_dotenv
@@ -24,6 +25,7 @@ class ProviderConfig:
     base_url_env_var: str | None = None
     model_env_var: str | None = None
     timeout_seconds: float = 45.0
+    timeout_env_var: str | None = None
     default_parameters: dict[str, Any] | None = None
 
 
@@ -31,14 +33,16 @@ PROVIDERS: dict[str, ProviderConfig] = {
     "groq": ProviderConfig(
         name="Groq",
         base_url="https://api.groq.com/openai/v1/chat/completions",
-        default_model="llama-3.3-70b-versatile",
+        default_model="openai/gpt-oss-20b",
         env_var="GROQ_API_KEY",
+        timeout_env_var="LLM_TIMEOUT_SECONDS",
     ),
     "openrouter": ProviderConfig(
         name="OpenRouter",
         base_url="https://openrouter.ai/api/v1/chat/completions",
-        default_model="meta-llama/llama-3.3-70b-instruct",
+        default_model="openai/gpt-oss-20b",
         env_var="OPENROUTER_API_KEY",
+        timeout_env_var="LLM_TIMEOUT_SECONDS",
         extra_headers={
             "HTTP-Referer": "https://ton-app.local",
             "X-Title": "Mon Application",
@@ -114,6 +118,20 @@ async def ask_llm(
     ) or config.default_model
     if timeout_seconds is None:
         timeout_seconds = config.timeout_seconds
+        configured_timeout = (
+            os.getenv(config.timeout_env_var) if config.timeout_env_var else None
+        )
+        if configured_timeout and configured_timeout.strip():
+            try:
+                timeout_seconds = float(configured_timeout)
+            except ValueError as exc:
+                raise LLMProviderError(
+                    f"Valeur invalide pour {config.timeout_env_var}."
+                ) from exc
+            if not isfinite(timeout_seconds) or timeout_seconds <= 0:
+                raise LLMProviderError(
+                    f"{config.timeout_env_var} doit être un nombre positif."
+                )
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if resolved_key:
@@ -148,7 +166,7 @@ async def ask_llm(
 
     except httpx.TimeoutException as exc:
         raise LLMProviderError(
-            f"Délai dépassé après {int(timeout_seconds)} s ({config.name})."
+            f"Délai dépassé après {timeout_seconds:g} s ({config.name})."
         ) from exc
     except httpx.NetworkError as exc:
         raise LLMProviderError(

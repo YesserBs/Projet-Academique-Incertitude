@@ -14,6 +14,7 @@ OLLAMA_URL = "http://localhost:11434/v1/chat/completions"
 @respx.mock
 async def test_ask_llm_loads_key_from_env(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "gsk_from_env")
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
     route = respx.post(GROQ_URL).mock(
         return_value=httpx.Response(
             200,
@@ -26,7 +27,7 @@ async def test_ask_llm_loads_key_from_env(monkeypatch):
     assert result == "Réponse OK"
     assert route.calls[0].request.headers["Authorization"] == "Bearer gsk_from_env"
     assert json.loads(route.calls[0].request.content) == {
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-20b",
         "messages": [{"role": "user", "content": "Salut"}],
     }
 
@@ -68,6 +69,7 @@ async def test_ask_llm_model_unavailable(monkeypatch):
 @respx.mock
 async def test_ask_llm_timeout_45s(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "gsk_valid")
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
     respx.post(GROQ_URL).mock(side_effect=httpx.ReadTimeout("Timeout"))
 
     with pytest.raises(LLMProviderError, match="Délai dépassé après 45 s"):
@@ -103,6 +105,8 @@ async def test_existing_positional_arguments(provider, endpoint, monkeypatch):
 @respx.mock
 async def test_openrouter_success_keeps_existing_defaults_and_headers(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-valid")
+    monkeypatch.delenv("OPENROUTER_DEFAULT_MODEL", raising=False)
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
     route = respx.post(OPENROUTER_URL).mock(return_value=httpx.Response(
         200, json={"choices": [{"message": {"content": "Réponse OK"}}]},
     ))
@@ -115,9 +119,33 @@ async def test_openrouter_success_keeps_existing_defaults_and_headers(monkeypatc
     assert request.headers["X-Title"] == "Mon Application"
     assert request.extensions["timeout"]["read"] == 45.0
     assert json.loads(request.content) == {
-        "model": "meta-llama/llama-3.3-70b-instruct",
+        "model": "openai/gpt-oss-20b",
         "messages": [{"role": "user", "content": "Salut"}],
     }
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_cloud_timeout_can_be_configured_from_env(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_valid")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "23")
+    route = respx.post(GROQ_URL).mock(return_value=httpx.Response(
+        200, json={"choices": [{"message": {"content": "Réponse"}}]},
+    ))
+
+    await ask_llm("Salut", provider="groq")
+
+    assert route.calls[0].request.extensions["timeout"]["read"] == 23
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", ["invalid", "0", "-1", "nan"])
+async def test_invalid_cloud_timeout_from_env_is_rejected(monkeypatch, timeout):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_valid")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", timeout)
+
+    with pytest.raises(LLMProviderError, match="LLM_TIMEOUT_SECONDS"):
+        await ask_llm("Salut", provider="groq")
 
 
 @pytest.fixture
@@ -125,6 +153,7 @@ def ollama_env(monkeypatch):
     monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
     monkeypatch.delenv("OLLAMA_MODEL", raising=False)
     monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
 
 
 @pytest.mark.asyncio
@@ -213,7 +242,8 @@ async def test_ollama_independent_generations(ollama_env):
 @pytest.mark.asyncio
 @respx.mock
 @pytest.mark.parametrize("timeout, expected", [(None, 180), (12, 12)])
-async def test_ollama_timeout(ollama_env, timeout, expected):
+async def test_ollama_timeout(ollama_env, monkeypatch, timeout, expected):
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "23")
     respx.post(OLLAMA_URL).mock(side_effect=httpx.ReadTimeout("Timeout"))
     with pytest.raises(LLMProviderError, match=f"Délai dépassé après {expected} s \\(Ollama\\)"):
         await ask_llm("Salut", provider="ollama", timeout_seconds=timeout)
