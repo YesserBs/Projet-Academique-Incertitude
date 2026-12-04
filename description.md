@@ -43,6 +43,24 @@ présenter son score lexical comme une mesure de vérité ou de compréhension.
 Avant de choisir définitivement une métrique ou un seuil, il faudra les évaluer
 sur un jeu représentatif de questions et de réponses annotées.
 
+## Serveur web Cloud
+
+Le serveur `server.py` expose les routes utilisées par l'interface du POC :
+
+- `GET /api/config` indique si les clés Groq et OpenRouter sont configurées et
+  renvoie les modèles sélectionnés ;
+- `GET /api/models` charge le catalogue OpenRouter et écarte les modèles
+  d'embedding ;
+- `POST /api/chat` envoie une question au fournisseur cloud choisi ;
+- `POST /api/group` regroupe jusqu'à dix réponses et retourne les indices des
+  réponses, la taille du groupe majoritaire et son pourcentage ;
+- `POST /api/analyze` demande à Groq un commentaire indépendant sur les réponses.
+
+Les appels de génération réutilisent `services/llm_client.py`. Le serveur est
+limité à `127.0.0.1`, n'expose que Groq et OpenRouter dans cette API et ne sert
+pas les fichiers cachés comme `.env`. Les tests d'API utilisent des fournisseurs
+simulés ; ils ne nécessitent ni clé réelle, ni Docker, ni modèle local.
+
 ## Modèle local Ollama
 
 L'intégration utilise le client asynchrone existant `services/llm_client.py` et

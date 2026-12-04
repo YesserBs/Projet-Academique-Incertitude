@@ -5,10 +5,14 @@ from http.server import ThreadingHTTPServer
 from urllib import error, request
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+import respx
 
 import server
 from services.llm_client import LLMProviderError
+
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
 
 @pytest.fixture
@@ -52,6 +56,68 @@ def send_request(base_url, path, payload=None, raw_body=None):
 def send_json(base_url, path, payload=None, raw_body=None):
     status, headers, body = send_request(base_url, path, payload, raw_body)
     return status, headers, json.loads(body.decode("utf-8"))
+
+
+@respx.mock
+def test_list_openrouter_models_filters_non_chat_models(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "router-key")
+    route = respx.get(OPENROUTER_MODELS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "vendor/chat", "name": "Chat model"},
+                    {"id": "vendor/embed-v1", "name": "Embedding model"},
+                    {
+                        "id": "vendor/vector",
+                        "architecture": {"modality": "text-embedding"},
+                    },
+                    {"id": "vendor/no-name"},
+                    {"name": "missing id"},
+                    "invalid item",
+                ]
+            },
+        )
+    )
+
+    assert server.list_openrouter_models() == [
+        {"id": "vendor/chat", "name": "Chat model"},
+        {"id": "vendor/no-name", "name": "vendor/no-name"},
+    ]
+    assert route.calls[0].request.headers["Authorization"] == "Bearer router-key"
+
+
+@respx.mock
+def test_list_openrouter_models_reports_missing_key_and_network_error(monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    with pytest.raises(LLMProviderError, match="OPENROUTER_API_KEY"):
+        server.list_openrouter_models()
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "router-key")
+    respx.get(OPENROUTER_MODELS_URL).mock(
+        side_effect=httpx.ConnectError("offline")
+    )
+    with pytest.raises(LLMProviderError, match="Catalogue OpenRouter inaccessible"):
+        server.list_openrouter_models()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "message"),
+    [
+        (401, "a refusé la clé"),
+        (429, "limite de requêtes"),
+        (503, "problème temporaire"),
+    ],
+)
+@respx.mock
+def test_list_openrouter_models_maps_http_errors(
+    monkeypatch, status_code, message
+):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "router-key")
+    respx.get(OPENROUTER_MODELS_URL).mock(return_value=httpx.Response(status_code))
+
+    with pytest.raises(LLMProviderError, match=message):
+        server.list_openrouter_models()
 
 
 def test_get_config_exposes_provider_status_and_configured_models(
@@ -147,11 +213,33 @@ def test_post_chat_uses_provider_default_model(api_server, monkeypatch):
     )
 
 
+def test_post_chat_uses_openrouter_default_model(api_server, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_DEFAULT_MODEL", "router-model")
+    ask_llm = AsyncMock(return_value="answer")
+    monkeypatch.setattr(server, "ask_llm", ask_llm)
+
+    status, _, result = send_json(
+        api_server,
+        "/api/chat",
+        {"provider": "openrouter", "message": "question"},
+    )
+
+    assert status == HTTPStatus.OK
+    assert result == {"answer": "answer"}
+    ask_llm.assert_awaited_once_with(
+        "question",
+        provider="openrouter",
+        model="router-model",
+        temperature=0.2,
+    )
+
+
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
         ({}, "message"),
         ({"provider": "unknown", "message": "question"}, "Fournisseur inconnu"),
+        ({"provider": "ollama", "message": "question"}, "Fournisseur inconnu"),
         (
             {"provider": "groq", "message": "question", "temperature": "hot"},
             "température",
