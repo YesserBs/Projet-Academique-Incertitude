@@ -1,295 +1,295 @@
-#_____________________________Bibliothèques__________________________________
+import asyncio
 import json
-import logging
+import math
 import os
-import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path, PurePosixPath
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from dotenv import load_dotenv
 
-import scoring
-from providers import PROVIDERS  # Islem : name, key_env, model_env, test_url par fournisseur
-#_________________________________________________________________
-load_dotenv()
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+from regroupement import SEUIL_DEFAUT, regrouper
+from services.llm_client import LLMProviderError, PROVIDERS, ask_llm
 
-PORT = int(os.getenv("PORT", "8765"))
-TIMEOUT = float(os.getenv("LLM_TIMEOUT_SECONDS", "45"))
-DEFAULT_MODEL = "openai/gpt-oss-20b"
-MAX_BODY = 1_000_000  # 1 Mo
-MAX_ANSWERS = 10  # N autorisé : 3, 5, 7 ou 10
-ALLOWED_N = (3, 5, 7, 10)  # nombres d'appels autorisés pour une série
-ALLOWED_INTERVALS = (1, 2, 4, 6)  # pauses autorisées entre deux appels (secondes)
-
-
-#______________________________________________________________________
-
-class ApiError(Exception):
-    """Rôle : erreur "prévue" (404, 400, 501...) que les routes lèvent avec raise.
-    Le serveur l'attrape et renvoie au client {"error": message} avec le bon code HTTP."""
-
-    def __init__(self, status, message):
-        """Rôle : mémorise le code HTTP (status) et le message lisible à renvoyer."""
-        super().__init__(message)
-        self.status = status
-        self.message = message
-
-
-#_______________ /api/config______________________________________
-
-def provider_info(pid):
-    """Rôle : décrit un fournisseur (nom, modèle, clé présente ou non) sans appel réseau.
-    Ne contient JAMAIS la clé. Statut : not_tested ou missing_key."""
-    p = PROVIDERS[pid]
-    has_key = bool(os.getenv(p["key_env"], "").strip())
-    return {
-        "id": pid,
-        "name": p["name"],
-        "model": os.getenv(p["model_env"], DEFAULT_MODEL),
-        "configured": has_key,
-        "status": "not_tested" if has_key else "missing_key",
-        "message": "Non testé" if has_key else "Clé manquante dans le .env",
-    }
-
-#_________________________________________________________________________
-def test_provider(pid):
-    """Rôle : teste vraiment la clé d'un fournisseur avec un appel HTTP (httpx).
-    Statuts : connected | invalid_key | missing_key | error (délai, réseau, réponse inattendue)."""
-    info = provider_info(pid)
-    if not info["configured"]:
-        return info
-    key = os.getenv(PROVIDERS[pid]["key_env"]).strip()
-    try:
-        r = httpx.get(
-            PROVIDERS[pid]["test_url"],
-            headers={"Authorization": f"Bearer {key}"},
-            timeout=TIMEOUT,
-        )
-        if r.status_code == 200:
-            info.update(status="connected", message="Connecté")
-        elif r.status_code in (401, 403):
-            info.update(status="invalid_key", message="Clé refusée par le fournisseur")
-        else:
-            info.update(status="error", message=f"Réponse inattendue ({r.status_code})")
-    except httpx.TimeoutException:
-        info.update(status="error", message=f"Délai dépassé ({int(TIMEOUT)} s)")
-    except httpx.HTTPError:
-        info.update(status="error", message="Réseau indisponible")
-    return info
-
-#______________________________________________________________________________
-def route_config(body):
-    """Rôle : GET /api/config. Liste les fournisseurs et leur état, instantané (aucun appel réseau)."""
-    return 200, {"providers": [provider_info(p) for p in PROVIDERS]}
-
-
-def route_config_test(body):
-    """Rôle : GET /api/config/test. Teste la connexion de chaque fournisseur (badge NON TESTÉ -> CONNECTÉ)."""
-    return 200, {"providers": [test_provider(p) for p in PROVIDERS]}
-
-
-#_______________ Boucle séquentielle______________________________________
-
-def validate_sequence_params(n, interval):
-    """Rôle : vérifie le nombre d'appels N (3, 5, 7 ou 10) et l'intervalle (1, 2, 4 ou 6 s).
-    Lève ApiError 400 sinon, avant tout appel au fournisseur."""
-    if isinstance(n, bool) or not isinstance(n, int) or n not in ALLOWED_N:
-        raise ApiError(400, f"« n » doit valoir {', '.join(map(str, ALLOWED_N))}")
-    if isinstance(interval, bool) or not isinstance(interval, int) or interval not in ALLOWED_INTERVALS:
-        raise ApiError(400, f"« interval » doit valoir {', '.join(map(str, ALLOWED_INTERVALS))} (secondes)")
-
-
-def run_sequence(ask, question, n, interval, sleep=time.sleep):
-    """Rôle : pose la même question n fois, UNE APRÈS L'AUTRE (jamais en parallèle).
-    - ask(question) : fonction qui fait un appel et renvoie le texte de la réponse (client d'Islem).
-    - pause de `interval` secondes entre deux appels, pas après le dernier.
-    - au premier échec : on s'arrête et on garde les réponses déjà reçues.
-    - sleep : injectable pour tester sans attendre.
-    Renvoie {"answers", "requested", "status" (complet|partiel), "error" (None ou message)},
-    à passer tel quel à /api/analyze (answers + requested)."""
-    answers = []
-    error = None
-    for i in range(n):
-        if i > 0:
-            sleep(interval)  # pause entre deux appels seulement
-        try:
-            answers.append(ask(question))
-        except Exception as e:
-            logging.exception("Appel %d/%d échoué", i + 1, n)  # trace dans les logs seulement
-            error = e.message if isinstance(e, ApiError) else "Appel au modèle échoué"
-            break  # arrêt au 1er échec, les réponses déjà reçues sont conservées
-    return {
-        "answers": answers,
-        "requested": n,
-        "status": "complet" if len(answers) == n else "partiel",
-        "error": error,
-    }
-
-
-#_______________ /api/analyze______________________________________
-
-def ask_groq(prompt):
-    """Rôle : envoie un prompt à Groq via le client d'Islem et renvoie le texte de la réponse.
-    Seul point de contact avec providers.py : à adapter à sa fonction."""
-    import providers
-    return providers.ask_groq(prompt)
-
-
-def ai_opinion(question, answers):
-    """Rôle : demande à Groq une "vérification IA" (taille estimée du groupe majoritaire
-    + lecture en 3 phrases), vérifie que sa réponse JSON est valide et calcule le pourcentage.
-    Si Groq échoue ou répond n'importe quoi : renvoie 'avis indisponible', le score local reste affiché."""
-    numbered = "\n".join(f"Réponse {i}: {a}" for i, a in enumerate(answers, 1))
-    prompt = (
-        "Voici plusieurs réponses d'un modèle à la même question"
-        + (f" (« {question} »)" if question else "")
-        + ".\n" + numbered + "\n\n"
-        "Réponds UNIQUEMENT par un objet JSON avec deux clés :\n"
-        '- "majority" : nombre entier de réponses du plus grand groupe disant la même chose ;\n'
-        '- "summary" : 3 phrases en français (la même chose est-elle dite ? '
-        "y a-t-il une incohérence ? pourquoi ce groupe est majoritaire)."
-    )
-    try:
-        raw = ask_groq(prompt).strip()
-        raw = raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-        data = json.loads(raw)
-        majority = int(data["majority"])
-        text = str(data["summary"]).strip()
-        if not 1 <= majority <= len(answers) or not text:
-            raise ValueError("réponse de l'IA incohérente")
-    except Exception:
-        logging.exception("Avis IA indisponible")  # trace dans les logs seulement
-        return {"available": False, "message": "Avis indisponible"}
-    return {
-        "available": True,
-        "label": "estimation IA",
-        "score": round(majority / len(answers) * 100, 1),
-        "majority": majority,
-        "total": len(answers),
-        "text": text,
-    }
-
-
-def route_analyze(body):
-    """Rôle : POST /api/analyze. Valide l'entrée (400 / 503), regroupe les réponses (grouping.py),
-    calcule le score local (scoring.py) et ajoute l'avis de Groq.
-    Entrée : {"question": str, "answers": [str, ...], "requested": int (option)}."""
-    answers = body.get("answers")
-    if not isinstance(answers, list) or not all(isinstance(a, str) for a in answers):
-        raise ApiError(400, "« answers » doit être une liste de textes")
-    if len(answers) > MAX_ANSWERS:
-        raise ApiError(400, f"Au plus {MAX_ANSWERS} réponses")
-    requested = body.get("requested", len(answers))
-    if isinstance(requested, bool) or not isinstance(requested, int) or requested < len(answers):
-        raise ApiError(400, "« requested » doit être un entier >= nombre de réponses")
-    if len(answers) < scoring.MIN_ANSWERS:
-        raise ApiError(503, "Données insuffisantes")
-    question = str(body.get("question", "")).strip()
-
-    try:
-        import grouping  # Islem
-    except ImportError:
-        raise ApiError(501, "Regroupement indisponible (grouping.py manquant)")
-    groups = grouping.group_answers(answers)  # Islem : à adapter à sa fonction
-    local = scoring.coherence_score(groups, requested)
-    return 200, {"groups": groups, "local": local, "ai": ai_opinion(question, answers)}
-
-
-# ________________________ Routes à brancher________________________
-
-def route_models(body):
-    """Rôle : GET /api/models (catalogue OpenRouter). À implémenter par Islem, 501 en attendant."""
-    # Islem : GET /api/models (catalogue OpenRouter)
-    raise ApiError(501, "Route /api/models pas encore implémentée")
-
-
-def route_chat(body):
-    """Rôle : POST /api/chat (une question, un appel). À implémenter par Islem, 501 en attendant."""
-    # Islem : POST /api/chat (validation + 1 appel par requête, via providers.py)
-    raise ApiError(501, "Route /api/chat pas encore implémentée")
-
-
-ROUTES = {
-    ("GET", "/api/config"): route_config,
-    ("GET", "/api/config/test"): route_config_test,
-    ("GET", "/api/models"): route_models,
-    ("POST", "/api/chat"): route_chat,
-    ("POST", "/api/analyze"): route_analyze,
+BASE_DIR = Path(__file__).resolve().parent
+SUPPORTED_PROVIDERS = ("groq", "openrouter")
+MODEL_ENV_VARS = {
+    "groq": "GROQ_MODEL",
+    "openrouter": "OPENROUTER_DEFAULT_MODEL",
 }
+MAX_MESSAGE_LENGTH = 6000
+MAX_RESPONSES = 10
+DEFAULT_TEMPERATURE = 0.2
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
 
-# ____________________ Serveur_____________________________
+def default_model(provider: str) -> str:
+    env_var = MODEL_ENV_VARS[provider]
+    return os.getenv(env_var, "").strip() or PROVIDERS[provider].default_model
 
-class Handler(BaseHTTPRequestHandler):
-    def send_json(self, data, status=200):
-        """Rôle : envoie une réponse JSON (UTF-8) avec le code HTTP et l'en-tête CORS."""
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+def list_openrouter_models() -> list[dict[str, str]]:
+    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        raise LLMProviderError(
+            "Clé API manquante pour OpenRouter (variable OPENROUTER_API_KEY absente du .env)."
+        )
+
+    try:
+        response = httpx.get(
+            OPENROUTER_MODELS_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": "IncertitudeLLM/1.0",
+            },
+            timeout=httpx.Timeout(30.0),
+        )
+    except httpx.TimeoutException as exc:
+        raise LLMProviderError("Délai dépassé lors du chargement du catalogue OpenRouter.") from exc
+    except httpx.NetworkError as exc:
+        raise LLMProviderError("Catalogue OpenRouter inaccessible.") from exc
+    except httpx.HTTPError as exc:
+        raise LLMProviderError(f"Erreur HTTP inattendue avec OpenRouter : {exc}") from exc
+
+    if response.status_code in (401, 403):
+        raise LLMProviderError("OpenRouter a refusé la clé API.")
+    if response.status_code == 429:
+        raise LLMProviderError("Quota ou limite de requêtes dépassée sur OpenRouter (429).")
+    if response.status_code >= 500:
+        raise LLMProviderError(
+            f"OpenRouter rencontre un problème temporaire ({response.status_code})."
+        )
+    if not response.is_success:
+        raise LLMProviderError(
+            f"Erreur {response.status_code} retournée par OpenRouter."
+        )
+
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise LLMProviderError(
+            "Format de catalogue inattendu reçu de OpenRouter."
+        ) from exc
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        raise LLMProviderError("Format de catalogue inattendu reçu de OpenRouter.")
+
+    models = []
+    for item in data["data"]:
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get("id")
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        modality = item.get("architecture", {})
+        modality = modality.get("modality", "") if isinstance(modality, dict) else ""
+        if "embed" in model_id.lower() or "embedding" in str(modality).lower():
+            continue
+        name = item.get("name")
+        models.append({"id": model_id, "name": name if isinstance(name, str) and name else model_id})
+    return models
+
+
+def validate_payload(payload: object) -> str:
+    if not isinstance(payload, dict):
+        raise ValueError("Corps JSON invalide.")
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip():
+        raise ValueError("Le message est obligatoire.")
+    message = message.strip()
+    if len(message) > MAX_MESSAGE_LENGTH:
+        raise ValueError(
+            f"Le message ne peut pas dépasser {MAX_MESSAGE_LENGTH} caractères."
+        )
+    return message
+
+
+def validate_responses(payload: object) -> list[str]:
+    if not isinstance(payload, dict):
+        raise ValueError("Corps JSON invalide.")
+    responses = payload.get("responses")
+    if (
+        not isinstance(responses, list)
+        or not responses
+        or len(responses) > MAX_RESPONSES
+        or any(not isinstance(response, str) or not response.strip() for response in responses)
+    ):
+        raise ValueError("La liste des réponses est invalide.")
+    return responses
+
+
+def group_responses(responses: list[str]) -> dict:
+    indexed_responses = list(enumerate(responses, start=1))
+    groups = regrouper(indexed_responses)
+    result_groups = [
+        {
+            "title": f"Groupe {index}",
+            "response_indices": [number for number, _ in group],
+        }
+        for index, group in enumerate(groups, start=1)
+    ]
+    majority_count = max(len(group["response_indices"]) for group in result_groups)
+    confidence = math.floor(majority_count / len(responses) * 100 + 0.5)
+    return {
+        "algorithm": "jaccard-connected-components",
+        "threshold": SEUIL_DEFAUT,
+        "groups": result_groups,
+        "majority_count": majority_count,
+        "confidence": confidence,
+    }
+
+
+def _resolve_provider(payload: dict) -> str:
+    provider = payload.get("provider", "")
+    if not isinstance(provider, str):
+        raise ValueError("Fournisseur inconnu.")
+    provider = provider.strip().lower()
+    if provider not in SUPPORTED_PROVIDERS:
+        raise ValueError(f"Fournisseur inconnu : {provider}")
+    return provider
+
+
+def _resolve_temperature(value: object) -> float:
+    if isinstance(value, bool):
+        raise ValueError("La température est invalide.")
+    try:
+        temperature = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("La température est invalide.") from exc
+    if not math.isfinite(temperature) or not 0 <= temperature <= 2:
+        raise ValueError("La température doit être comprise entre 0 et 2.")
+    return temperature
+
+
+class AppHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(BASE_DIR), **kwargs)
+
+    def do_GET(self):
+        route = urlsplit(self.path).path
+        if route == "/api/config":
+            self.send_json(
+                {
+                    "providers": {
+                        provider: bool(os.getenv(PROVIDERS[provider].env_var or "").strip())
+                        for provider in SUPPORTED_PROVIDERS
+                    },
+                    "groqModel": default_model("groq"),
+                    "openrouterDefaultModel": default_model("openrouter"),
+                }
+            )
+            return
+        if route == "/api/models":
+            try:
+                self.send_json({"models": list_openrouter_models()})
+            except LLMProviderError as exc:
+                self.send_json({"error": str(exc)}, HTTPStatus.BAD_GATEWAY)
+            return
+        if route.startswith("/api/"):
+            self.send_json({"error": "Route non trouvée."}, HTTPStatus.NOT_FOUND)
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        try:
+            payload = self._read_json()
+            route = urlsplit(self.path).path
+            if route == "/api/chat":
+                message = validate_payload(payload)
+                provider = _resolve_provider(payload)
+                model = payload.get("model")
+                if model is not None and not isinstance(model, str):
+                    raise ValueError("Le modèle est invalide.")
+                model = model.strip() if isinstance(model, str) else ""
+                temperature = _resolve_temperature(
+                    payload.get("temperature", DEFAULT_TEMPERATURE)
+                )
+                answer = asyncio.run(
+                    ask_llm(
+                        message,
+                        provider=provider,
+                        model=model or default_model(provider),
+                        temperature=temperature,
+                    )
+                )
+                self.send_json({"answer": answer})
+                return
+
+            if route == "/api/group":
+                responses = validate_responses(payload)
+                self.send_json(group_responses(responses))
+                return
+
+            if route == "/api/analyze":
+                responses = validate_responses(payload)
+                prompt = json.dumps(responses, ensure_ascii=False)
+                system_prompt = (
+                    "Examine toutes les réponses et identifie le groupe qui exprime "
+                    "le plus souvent approximativement la même idée ou conclusion. "
+                    "Tiens compte du sens et pas seulement des mots employés. "
+                    "Compte chaque réponse une seule fois. Commence par un entier "
+                    "seul sur la première ligne : le nombre de réponses du groupe "
+                    "majoritaire. Sur les lignes suivantes, explique brièvement en "
+                    "français ce que tu observes et si l'utilisateur doit se méfier. "
+                    "Ne mets aucun titre Markdown et ne répète pas le nombre ailleurs."
+                )
+                analysis = asyncio.run(
+                    ask_llm(
+                        prompt,
+                        provider="groq",
+                        model=default_model("groq"),
+                        system_prompt=system_prompt,
+                        temperature=DEFAULT_TEMPERATURE,
+                    )
+                )
+                self.send_json({"analysis": analysis})
+                return
+
+            self.send_json({"error": "Route non trouvée."}, HTTPStatus.NOT_FOUND)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self.send_json({"error": "Corps JSON invalide."}, HTTPStatus.BAD_REQUEST)
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+        except LLMProviderError as exc:
+            self.send_json({"error": str(exc)}, HTTPStatus.BAD_GATEWAY)
+
+    def _read_json(self):
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError as exc:
+            raise ValueError("Corps JSON invalide.") from exc
+        if content_length < 0:
+            raise ValueError("Corps JSON invalide.")
+        return json.loads(self.rfile.read(content_length).decode("utf-8"))
+
+    def send_head(self):
+        path = unquote(urlsplit(self.path).path)
+        if any(
+            part.startswith(".") and part not in {".", ".."}
+            for part in PurePosixPath(path).parts
+        ):
+            self.send_error(HTTPStatus.NOT_FOUND, "File not found")
+            return None
+        return super().send_head()
+
+    def send_json(self, payload: dict, status: HTTPStatus = HTTPStatus.OK):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
-    def read_json_body(self):
-        """Rôle : lit le corps d'une requête POST et le décode en dictionnaire.
-        Erreurs : 413 si trop gros, 400 si ce n'est pas un objet JSON valide."""
-        length = int(self.headers.get("Content-Length") or 0)
-        if length == 0:
-            return {}
-        if length > MAX_BODY:
-            raise ApiError(413, "Requête trop volumineuse")
-        try:
-            body = json.loads(self.rfile.read(length))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            raise ApiError(400, "Corps de requête : JSON invalide")
-        if not isinstance(body, dict):
-            raise ApiError(400, "Corps de requête : un objet JSON est attendu")
-        return body
 
-    def handle_request(self, method):
-        """Rôle : aiguillage central. Cherche la route (méthode + chemin) dans ROUTES,
-        appelle sa fonction et renvoie le JSON. 404 si inconnue, 405 si mauvaise méthode,
-        500 générique en cas de bug (la trace va dans les logs, jamais au client)."""
-        path = urlparse(self.path).path.rstrip("/") or "/"
-        try:
-            handler = ROUTES.get((method, path))
-            if handler is None:
-                if any(p == path for (_, p) in ROUTES):
-                    raise ApiError(405, "Méthode non autorisée")
-                raise ApiError(404, "Route inconnue")
-            body = self.read_json_body() if method == "POST" else {}
-            status, data = handler(body)
-            self.send_json(data, status)
-        except ApiError as e:
-            self.send_json({"error": e.message}, e.status)
-        except Exception:
-            logging.exception("Erreur interne")  # trace dans les logs seulement
-            self.send_json({"error": "Erreur interne du serveur"}, 500)
-
-    def do_GET(self):
-        """Rôle : appelé par http.server pour chaque requête GET."""
-        self.handle_request("GET")
-
-    def do_POST(self):
-        """Rôle : appelé par http.server pour chaque requête POST."""
-        self.handle_request("POST")
-
-    def do_OPTIONS(self):
-        """Rôle : répond au pré-vol CORS du navigateur (front ouvert depuis un autre port)."""
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.end_headers()
-
-    def log_message(self, fmt, *args):
-        """Rôle : écrit les requêtes reçues dans les logs avec le module logging."""
-        logging.info("%s %s", self.address_string(), fmt % args)
+def main():
+    load_dotenv(BASE_DIR / ".env")
+    port = int(os.getenv("PORT", "8765"))
+    address = ("127.0.0.1", port)
+    with ThreadingHTTPServer(address, AppHandler) as httpd:
+        print(f"IncertitudeLLM disponible sur http://{address[0]}:{httpd.server_port}")
+        httpd.serve_forever()
 
 
 if __name__ == "__main__":
-    print(f"Serveur sur http://localhost:{PORT}")
-    ThreadingHTTPServer(("", PORT), Handler).serve_forever()
+    main()
