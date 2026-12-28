@@ -64,7 +64,7 @@ def test_missing_key_no_request():
 
 
 @pytest.mark.parametrize("status,code", [
-    (401, p.AUTH), (403, p.AUTH), (404, p.MODEL_NOT_FOUND), (429, p.RATE_LIMIT),
+    (401, p.AUTH), (402, p.INSUFFICIENT_CREDITS), (403, p.AUTH), (404, p.MODEL_NOT_FOUND), (429, p.RATE_LIMIT),
     (400, p.BAD_REQUEST), (500, p.PROVIDER_ERROR), (503, p.PROVIDER_ERROR),
 ])
 def test_http_errors(server, status, code):

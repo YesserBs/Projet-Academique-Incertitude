@@ -39,6 +39,7 @@ NETWORK = "network_error"
 BAD_RESPONSE = "bad_response"
 PROVIDER_ERROR = "provider_error"
 BAD_REQUEST = "bad_request"
+INSUFFICIENT_CREDITS = "insufficient_credits"
 
 
 class ProbeError(Exception):
@@ -79,6 +80,9 @@ def _map_http_error(status: int, detail: str) -> ProbeError:
     suffix = f" ({detail})" if detail else ""
     if status in (401, 403):
         return ProbeError(AUTH, f"Clé API invalide ou accès refusé{suffix}")
+    if status == 402:
+        return ProbeError(INSUFFICIENT_CREDITS,
+                          f"Crédits insuffisants : modèle payant ou compte sans crédits{suffix}")
     if status == 404:
         return ProbeError(MODEL_NOT_FOUND, f"Modèle ou ressource introuvable{suffix}")
     if status == 429:
